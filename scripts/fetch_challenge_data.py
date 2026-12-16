@@ -1,4 +1,4 @@
-"""Download the public Problem 1.10 inputs into data/raw/ using the stdlib."""
+"""Download the public Problem 1.10 inputs (and the public baseline/scorer) into data/raw/ using the stdlib."""
 
 from __future__ import annotations
 
@@ -8,18 +8,19 @@ from pathlib import Path
 from urllib.request import urlopen
 
 
-BASE_URL = (
+CHALLENGE_URL = (
     "https://raw.githubusercontent.com/Advanced-EM/TEM-view-hackathon-2026/"
-    "main/challenges/05-sample-instrument-beam/data/"
+    "main/challenges/05-sample-instrument-beam/"
 )
+BASE_URL = CHALLENGE_URL + "data/"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
-def fetch(relative_path: str, destination: Path, *, force: bool) -> None:
+def fetch(relative_path: str, destination: Path, *, force: bool, base: str = BASE_URL) -> None:
     if destination.exists() and not force:
         return
     destination.parent.mkdir(parents=True, exist_ok=True)
-    url = BASE_URL + relative_path
+    url = base + relative_path
     with urlopen(url, timeout=60) as response:
         destination.write_bytes(response.read())
     print(f"Downloaded {relative_path}")
@@ -34,6 +35,9 @@ def main() -> None:
 
     fetch("cases.csv", data_dir / "cases.csv", force=args.force)
     fetch("dev_labels.csv", data_dir / "dev_labels.csv", force=args.force)
+    # the public baseline and scorer, used for comparison only (scripts/validate.py)
+    for name in ("baseline.py", "score_origin.py"):
+        fetch(name, data_dir / "reference" / name, force=args.force, base=CHALLENGE_URL)
 
     with (data_dir / "cases.csv").open("r", newline="", encoding="utf-8") as handle:
         rows = csv.DictReader(handle)
