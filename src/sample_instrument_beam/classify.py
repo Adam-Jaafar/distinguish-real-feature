@@ -25,6 +25,7 @@ GRAPHENE_KNOCK_ON_KV = 86.0  # C displacement threshold in graphene (~86 keV; Me
 BIO_CRITICAL_DOSE = 14.0  # e/A^2: Grant & Grigorieff (2015) critical exposure at ~10 A, 0.245*10**1.665 + 2.81
 NEVER_BEAM = {"au", "si", "sto"}  # README: Au, Si and SrTiO3 never show beam damage
 ALWAYS_BEAM = {"mof"}  # README: UiO-66 only occurs as beam
+STEP_MIN_MARGIN = 0.4  # calibration guard: weak step needs a second independent drift cue
 
 FIXED = {
     "saturated_persistent": 3.0,  # exact full-scale pixels at the same detector coordinates in multiple frames
@@ -180,8 +181,8 @@ def image_beam_evidence(x: dict, t: dict) -> float:
     return min(progressive, signature)
 
 
-def classify(x: dict, t: dict | None = None, use_material_prior: bool = True, use_dose_prior: bool = True
-             ) -> Decision:
+def classify(x: dict, t: dict | None = None, use_material_prior: bool = True, use_dose_prior: bool = True,
+             step_min_margin: float = STEP_MIN_MARGIN, weak_step_drift_corroboration: bool = True) -> Decision:
     """Classify one case from its feature dictionary.
 
     ``use_material_prior`` toggles the README's material facts (MOF always beam; Au/Si/SrTiO3 never beam).
@@ -233,8 +234,13 @@ def classify(x: dict, t: dict | None = None, use_material_prior: bool = True, us
         step.append((_m(EVIDENCE[rule](x), t[key]), rule, int(x[at])))
     if step:
         margin, rule, at = max(step, key=lambda s: s[0])
-        if margin >= 0:
-            return Decision("instrument", RULE_TEXT[rule], margin, onset=at, kind=RULE_KIND[rule])
+        drift_support = _m(x["drift_step_max_nm"], t["drift_step_nm"])
+        if margin >= 0 and (margin >= step_min_margin or (weak_step_drift_corroboration and drift_support >= 0)):
+            # A barely-over-threshold image statistic alone is fragile on a 30-case dev set. Keep a weak
+            # one-step decision only when a separate registration measurement also indicates a large
+            # unlogged displacement. The standard drift rule above still requires consistent pairwise fits.
+            notes = ["weak step corroborated by large unlogged displacement"] if margin < step_min_margin else []
+            return Decision("instrument", RULE_TEXT[rule], margin, onset=at, kind=RULE_KIND[rule], notes=notes)
         misses.extend((m, RULE_TEXT[r]) for m, r, _ in step)
 
     # 5. nothing but the specimen following the stage

@@ -18,7 +18,7 @@ The organizers hold the test labels. The repository reports development and cros
 
 ## Current development results
 
-The public baseline reaches **51.2** on the development set under the official score. The fixed rule set reaches **100.0 in-sample** (30/30), while leave-one-out threshold refitting reaches **76.6** (25/30). The leave-one-out mistakes are all sample cases called instrument. The in-sample score is optimistic because the rules and default thresholds were shaped while inspecting the same 30 development labels. Leave-one-out is a useful small-data diagnostic, but not a fully independent estimate because feature and rule choices were also made during development.
+The public baseline reaches **51.2** on the development set under the official score. The original leave-one-out threshold refit reached **76.6** (25/30), with five sample cases called instrument. A new step-confidence guard corrects those five and gives **30/30** in both refined leave-one-out and nested cutoff-selection diagnostics. This is still development-informed: the rules were refined after inspecting the same 30 labels, so these results do not predict hidden-test performance. The final pipeline fits learned thresholds on all 30 public dev labels before producing test predictions.
 
 The official score is macro-F1 across all test cases, averaged with macro-F1 on graphene and apoferritin. Those two specimens appear in all three classes, so metadata alone cannot decide them. The public challenge baseline reports 50.2 on the hidden test set; our hidden-test score cannot be calculated without the organizer labels.
 
@@ -28,7 +28,7 @@ For each series, the program first compares frames in detector coordinates to fi
 
 After registration, every pair is compared only over its shared field of view. Features measure high-pass image similarity, lattice (Bragg) power, diffuse power, the smooth spectral envelope, oscillating Thon-ring structure, and low-pass contrast. A progressive index separates cumulative change from a one-frame step. Directional blur is detected as a nuisance and its transition is excluded from optics-step evidence.
 
-The classifier applies an interpretable sequence of rules: fixed detector defects or consistent unlogged drift imply **instrument**; progressive change with a material-specific damage signature, gated by documented physics where applicable, implies **beam**; a specimen-specific one-step optics or structural change implies **instrument**; otherwise it assigns **sample**. Each decision includes its reason, threshold margin, confidence category, artifact kind, and estimated onset frame.
+The classifier applies an interpretable sequence of rules: fixed detector defects or consistent unlogged drift imply **instrument**; progressive change with a material-specific damage signature, gated by documented physics where applicable, implies **beam**; a specimen-specific one-step optics or structural change implies **instrument** when its log-evidence margin is at least 0.4, or when a weaker step has separate support from a large unlogged registration displacement; otherwise it assigns **sample**. Each decision includes its reason, threshold margin, confidence category, artifact kind, and estimated onset frame.
 
 One explicit detector improvement uses the colleagues’ note about clipped pixels: exact 16-bit full-scale pixels are counted separately from merely bright specimen features. At least three repeated saturated coordinates, present in multiple frames and accounting for at least half of the frame’s saturation count, are treated as a fixed detector defect. Their pixels are repaired before the spectral analysis.
 
@@ -46,7 +46,7 @@ python scripts/validate.py
 python scripts/make_report.py
 ```
 
-`run_pipeline.py` writes diagnostic features, decisions, and metrics to the Git-ignored `outputs/` folder and writes the challenge-format submission to the tracked `submission/` folder. `validate.py` compares only the 30 labeled development cases, including leave-one-out threshold refitting and the public baseline.
+`run_pipeline.py` fits learned thresholds only on the 30 public dev labels, writes diagnostic features/decisions/metrics to the Git-ignored `outputs/` folder, and writes the challenge-format submission to the tracked `submission/` folder. `validate.py` compares only the 30 labeled development cases, including original and refined leave-one-out threshold refitting, nested cutoff selection, and the public baseline. The report also links two external published TEM beam-damage figure sets; they are qualitative checks because they are not raw five-frame arrays with stage logs.
 
 ## Project map
 

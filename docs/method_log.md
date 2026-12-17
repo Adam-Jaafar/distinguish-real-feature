@@ -26,7 +26,7 @@ It scores 50.2 on the hidden test set. On dev it gets 17/30 (final 51.2). It cal
 3. **Every comparison is made on the common field of view of a registered frame pair.** *Reason:* stage moves of up to 29 px change which part of the specimen sits in the window, for example an Au particle approaching the edge.
 4. **Spectral changes are split into an envelope part and an oscillating (Thon-ring) part.** *Reason:* every apoferritin series and some Au/Si series have directionally blurred early frames, and the blur stops abruptly. This happens in sample cases too. Blur only changes the envelope, while a defocus or astigmatism step moves the Thon rings. Detected blur boundaries are skipped by the step rules.
 5. **A progressive index (dissimilarity of frames ≥ 2 apart over the largest neighbour dissimilarity) replaces "jump vs keeps going" on raw correlations.** *Reason:* it is measured above the noise floor and on aligned pairs. It separates steps (≤ 1) from accumulating damage, and it is independent of dose metadata.
-6. **Physics priors.** These are the README material facts, the graphene knock-on threshold (≈ 86 kV) and the apoferritin critical exposure (Grant & Grigorieff 2015, ≈ 14 e/Å² at 10 Å). *Reason:* apoferritin fades with dose in every class, so contrast loss alone cannot tell a sample at 9 e/Å² from beam damage at 15 e/Å². The priors are documented physics, not labels. The image-only variant reproduces every test decision without them.
+6. **Physics priors.** These are the README material facts, the graphene knock-on threshold (≈ 86 kV) and the apoferritin critical exposure (Grant & Grigorieff 2015, ≈ 14 e/Å² at 10 Å). *Reason:* apoferritin fades with dose in every class, so contrast loss alone cannot tell a sample at 9 e/Å² from beam damage at 15 e/Å². The priors are documented physics, not labels. The image-only variant remains an ablation; it does not reproduce every prediction.
 7. **Specimen-specific optics-step evidence:**
    - Au and Si: Thon-ring change, or similarity of aligned frames.
    - SrTiO₃: lattice-power step (a crystal without amorphous film shows no Thon rings).
@@ -40,17 +40,24 @@ It scores 50.2 on the hidden test set. On dev it gets 17/30 (final 51.2). It cal
 
 10. **The ready-to-submit file is tracked.** `scripts/run_pipeline.py` now writes the official `case,origin` file to both the ignored local `outputs/` directory and `submission/predictions.csv`. *Reason:* the prediction artifact can be reviewed and pushed with the source while the supplied images and intermediate run data stay out of Git.
 
+11. **Low-confidence optics/structure steps need corroboration.** The original LOO run had five sample cases labeled instrument, with selected step margins from 0.03 to 0.37. Instrument steps now need a margin of 0.4 or an independent large unlogged-displacement cue. The cue only corroborates a weak optics/structure step; the ordinary drift rule still requires mutually consistent registrations. *Reason:* a borderline value from a single spectrum/image statistic was not enough evidence by itself. The five earlier errors were corrected, and case-021's weak instrument call remained because the displacement cue was also present.
+
+12. **The final challenge submission uses dev-fitted thresholds.** The pipeline fits learned thresholds on all 30 public dev labels before applying the classifier to all 90 cases. The test labels are not loaded.
+
 ## Results at the time of writing
 
-- **In-sample dev:** 30/30, final 100.0.
-- **Leave-one-out:** 25/30, final 76.6.
+- **Default-cutoff in-sample dev:** 29/30, final 94.1.
+- **All-dev fitted-threshold in-sample dev:** 30/30, final 100.0.
+- **Original leave-one-out:** 25/30, final 76.6.
+- **Refined leave-one-out:** 30/30, final 100.0.
+- **Nested threshold-selection leave-one-out:** 30/30, final 100.0; cutoff 0.4 in 28 folds and 0.6 in two.
 - **Public baseline on dev:** 17/30, final 51.2.
-- **Test model output counts:** 20 sample, 20 instrument and 20 beam. These are prediction counts only; test truth is unavailable, so they are not a score or evidence that the test classes are balanced.
+- **Test model output counts:** 19 sample, 21 instrument and 20 beam. These are prediction counts only; test truth is unavailable, so they are not a score or evidence that the test classes are balanced.
 
 ## Evaluation qualification and 2026-12-17 update
 
-The 100.0 in-sample development score is not an expected test score. The rules and default thresholds were shaped while examining the same 30 development cases. Leave-one-out refits the thresholds without each held-out label and yields 25/30 (final 76.6), but feature and rule design also used the full development set; this is a diagnostic rather than a fully independent estimate. The five held-out misses are sample cases called instrument. Test labels remain unavailable, so no test score is reported.
+The 100.0 in-sample and refined LOO development scores are not expected test scores. The rule and confidence guard were refined after examining the same 30 development cases. Nested cutoff selection excludes each outer held-out case from cutoff selection, but does not remove this design-stage influence. These results are development diagnostics, not independent estimates. Test labels remain unavailable, so no test score is reported.
 
-The new saturation path adds explicit full-scale pixel evidence and repairs those pixels before image comparison. It does not introduce a new label-based cutoff: the minimum of three repeated saturated coordinates and 50% fixed-coordinate ratio are detector criteria. Re-run `python scripts/run_pipeline.py`, `python scripts/validate.py`, and `python scripts/make_report.py` to regenerate the local metrics, the tracked challenge-format prediction file, and the PDF report.
+The saturation path adds explicit full-scale pixel evidence and repairs those pixels before image comparison. It does not introduce a new label-based cutoff: the minimum of three repeated saturated coordinates and 50% fixed-coordinate ratio are detector criteria. External published TEM figures now provide qualitative beam-damage checks; because they are not raw five-frame series with stage logs, they are not counted as numerical classifier tests. Re-run `python scripts/run_pipeline.py`, `python scripts/validate.py`, and `python scripts/make_report.py` to regenerate local metrics, the tracked challenge-format prediction file, and the PDF report.
 
 See `reports/Problem_1.10_report.pdf`.

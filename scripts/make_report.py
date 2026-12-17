@@ -344,8 +344,8 @@ def fig_rules(df: pd.DataFrame, out: Path) -> Path:
 
 
 def fig_confusions(val: dict, out: Path) -> Path:
-    blocks = [("Public baseline", val["baseline"]), ("This method (in-sample)", val["default_in_sample"]),
-              ("Leave-one-out (refitted thresholds)", val["loo"])]
+    blocks = [("Public baseline", val["baseline"]), ("Original leave-one-out", val["loo_original"]),
+              ("Refined leave-one-out", val["loo"])]
     fig, axes = plt.subplots(1, 3, figsize=(10, 3.3))
     for ax, (title, b) in zip(axes, blocks):
         m = np.array(b["confusion"])
@@ -537,7 +537,9 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
 
     test = df[df.split == "test"]
     dev = df[df.split == "dev"]
-    ins, loo, bl = val["default_in_sample"], val["loo"], val["baseline"]
+    ins, fit_ins, loo, bl = (val["default_in_sample"], val["fitted_in_sample"], val["loo"], val["baseline"])
+    loo_original = val["loo_original"]
+    nested_loo = val["nested_step_cutoff_loo"]
     nod, nop = val["no_dose_prior"], val["no_priors"]
     counts = test.pred_full.value_counts().to_dict()
     conf = test.confidence_full.value_counts().to_dict()
@@ -564,10 +566,16 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
     head = [["", "dev final score", "dev correct", "95 % bootstrap CI (final)"],
             ["Public baseline (rules from registration)", f"{bl['score']['final']}", f"{bl['correct']}/30",
              f"{bl['bootstrap95_final'][0]}–{bl['bootstrap95_final'][1]}"],
-            ["This method, in-sample (thresholds seen dev)", f"{ins['score']['final']}", f"{ins['correct']}/30",
+            ["Current rules, default cutoffs (in-sample)", f"{ins['score']['final']}", f"{ins['correct']}/30",
              f"{ins['bootstrap95_final'][0]}–{ins['bootstrap95_final'][1]}"],
-            ["This method, leave-one-out (thresholds refitted)", f"{loo['score']['final']}", f"{loo['correct']}/30",
+            ["Learned cutoffs fitted on all dev (in-sample)", f"{fit_ins['score']['final']}", f"{fit_ins['correct']}/30",
+             f"{fit_ins['bootstrap95_final'][0]}–{fit_ins['bootstrap95_final'][1]}"],
+            ["Original leave-one-out (before guard)", f"{loo_original['score']['final']}", f"{loo_original['correct']}/30",
+             f"{loo_original['bootstrap95_final'][0]}–{loo_original['bootstrap95_final'][1]}"],
+            ["Refined leave-one-out", f"{loo['score']['final']}", f"{loo['correct']}/30",
              f"{loo['bootstrap95_final'][0]}–{loo['bootstrap95_final'][1]}"],
+            ["Nested cutoff-selection leave-one-out", f"{nested_loo['score']['final']}", f"{nested_loo['correct']}/30",
+             f"{nested_loo['bootstrap95_final'][0]}–{nested_loo['bootstrap95_final'][1]}"],
             ["Image evidence only (no material or dose prior)", f"{nop['score']['final']}", f"{nop['correct']}/30",
              f"{nop['bootstrap95_final'][0]}–{nop['bootstrap95_final'][1]}"]]
     story += [table(head, [7.3 * cm, 2.6 * cm, 2.2 * cm, 4.2 * cm], font=8.2), Spacer(1, 4)]
@@ -579,9 +587,9 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
         f"<b>Frames needed</b>: with 4 of 5 frames the dev score is {fr['4']['full']['score']['final']}, with 3 it is "
         f"{fr['3']['full']['score']['final']}; most instrument steps in this data happen at frames 3–4 and cannot be "
         "seen before they occur.",
-        "The 100.0 in-sample result is optimistic. Leave-one-out refitting is a more conservative diagnostic, but the "
-        "features and rule structure were also developed on the same 30 labels, so neither score is an independent "
-        "estimate of the hidden test result."])
+        "The refined 30/30 leave-one-out results are development diagnostics, not an independent test: the features and "
+        "rule guard were developed after inspecting the same 30 labels. The nested run selects its cutoff without the "
+        "outer held-out label, but cannot remove that design-stage information."])
 
     story += [P("2  Data and scoring", h1),
               P("90 simulated series (TEM-view), 30 labelled <i>dev</i> and 60 unlabelled <i>test</i>. The 30 dev "
@@ -673,7 +681,8 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
         "SrTiO₃ — lattice-power step > 0.20 (≈ 3× the largest dev fluctuation) or similarity < 0.50; graphene — worst "
         "neighbour similarity < 60 % of the others or lattice-power step > 0.25; apoferritin (sharp frames) — "
         "envelope step > 0.5 (≈ 2.3σ of the late-frame scatter over all 21 series), contrast step > 0.5 or a "
-        "Thon-ring step twice the others."])
+        "Thon-ring step twice the others. A step must also clear a 0.4 log-margin confidence floor, unless a weaker "
+        "step is corroborated by a separate registration signal above the unlogged-displacement threshold."])
 
     trows = [["threshold", "value", "kind", "fitted on all dev"]]
     kinds = {"thon_step@ausi": "dev gap", "sim_step@ausi": "dev gap", "bragg_step@sto": "3× dev fluctuation",
@@ -692,14 +701,17 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
         P("Thresholds", h2),
         P("Fixed thresholds come from physics, detector encoding, or counting statistics. Learned ones sit in the dev gap between "
           "classes, mostly further from the negatives than a max-margin fit would put them; the last column shows the "
-          "max-margin value refitted on all 30 dev cases (used for the leave-one-out estimate).", body),
+          "max-margin value refitted on all 30 dev cases (used for final test predictions).", body),
         table(trows, [4.6 * cm, 2.2 * cm, 4.6 * cm, 3.4 * cm], font=7.4)])]
 
     story += [fig("rules", head=[P("5  Results", h1)], caption="Figure 3. Evidence behind each rule. Filled markers: dev cases by true label "
                   "(shape and colour); hollow grey: unlabelled test cases. Lines: thresholds. Panel 3 right shows that the "
                   "dose prior and the dose-independent image evidence split the apoferritin series identically.")]
     rows = [["variant", "all", "contested", "final", "correct", "beam P/R", "instrument P/R", "sample P/R"]]
-    for name, b in (("public baseline", bl), ("this method (in-sample)", ins), ("leave-one-out", loo),
+    for name, b in (("public baseline", bl), ("default cutoffs (in-sample)", ins),
+                    ("all-dev fitted cutoffs (in-sample)", fit_ins),
+                    ("original leave-one-out", loo_original), ("refined leave-one-out", loo),
+                    ("nested cutoff selection", nested_loo),
                     ("no dose prior", nod), ("image evidence only", nop)):
         p = b["per_class"]
         rows.append([name, b["score"]["all"], b["score"]["contested"], b["score"]["final"], f"{b['correct']}/30"] +
@@ -707,20 +719,24 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
     story += [P("Development-set statistics", h2),
               table(rows, [3.7 * cm, 1.2 * cm, 1.6 * cm, 1.2 * cm, 1.4 * cm, 2.2 * cm, 2.6 * cm, 2.2 * cm], font=7.6),
               Spacer(1, 6), fig("conf", caption="Figure 4. Dev confusion matrices (rows: true, columns: predicted).")]
-    lm = ", ".join(f"{m['case']} ({m['specimen']}, {m['label']}→{m['pred_loo']})" for m in val["loo_mistakes"])
+    corrected = ", ".join(m["case"] for m in val["step_guard_corrections"])
+    nested_cutoffs = ", ".join(f"{count} folds at {cutoff}"
+                                for cutoff, count in nested_loo["selected_cutoff_counts"].items())
     story += [P(f"<b>Leave-one-out.</b> For each dev case every learned threshold was refitted on the other 29 cases "
-                f"(geometric middle of the gap between the classes) and the held-out case classified. "
-                f"{loo['correct']}/30 correct (final {loo['score']['final']}). All mistakes are held-out <i>sample</i> "
-                f"cases called <i>instrument</i>: {lm}. Each was the closest-to-threshold negative of its rule; "
-                "small per-specimen subsets make fitted cutoffs unstable. Since the feature and rule choices were also "
-                "made after inspecting all dev labels, this leave-one-out result is a diagnostic, not an unbiased "
-                "generalisation estimate. Near-threshold decisions are flagged as low confidence."),
+                f"(geometric middle of the gap between the classes) and the held-out case classified. The original "
+                f"classifier got {loo_original['correct']}/30 (final {loo_original['score']['final']}); its five errors "
+                f"were cases 003, 009, 031, 070 and 085, all sample called instrument. A 0.4 log-margin guard corrected "
+                f"all five ({corrected}) and kept case-021's weak step because a separate large registration displacement "
+                f"also supported instrument. Refined LOO: {loo['correct']}/30 (final {loo['score']['final']}). "
+                f"Nested cutoff selection: {nested_loo['correct']}/30 (final {nested_loo['score']['final']}; "
+                f"{nested_cutoffs}). This nested result still reflects a guard designed after studying these labels; "
+                "neither number is an independent generalization estimate."),
               P(f"<b>Ablations.</b> Without the dose prior, {nod['correct']}/30; without any prior (no README material "
                 f"facts, no knock-on threshold, no critical dose), {nop['correct']}/30. These are development-set "
                 "ablations; agreement between methods on unlabeled test images cannot establish their accuracy."),
               P(f"<b>Bootstrap.</b> Resampling the 30 dev cases gives a 95 % interval of {ins['bootstrap95_final'][0]}–"
                 f"{ins['bootstrap95_final'][1]} for the in-sample final score and {loo['bootstrap95_final'][0]}–"
-                f"{loo['bootstrap95_final'][1]} for the leave-one-out score: with 30 cases, one case moves the score by "
+                f"{loo['bootstrap95_final'][1]} for the refined leave-one-out score: with 30 cases, one case moves the score by "
                 "several points.")]
     story += [fig("sens", caption="Figure 5. Robustness: each learned threshold scaled by ×0.5 to ×2, one at a time. "
                   "At ×0.75–×1.33 at most one dev case and two test predictions change.")]
@@ -735,6 +751,17 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
                 "jump or steady drift, Thon-ring/focus step, contrast step, knock-on damage, radiolysis) and its onset "
                 "frame are reported for every case in Appendix A.")]
     story += [fig("test", caption="Figure 7. Test predictions by specimen, and the confidence of each decision.")]
+
+    story += [P("Independent published-image checks", h2),
+              P("The Markdown report embeds two external labeled TEM figure sets from a peer-reviewed open-access study: "
+                "<link href='https://www.beilstein-journals.org/bjnano/content/figures/2190-4286-6-99-1.png?background=FFFFFF&amp;max-width=1024&amp;scale=2.0' color='#2a78d6'>Figure 1: same area before/after beam exposure</link> "
+                "and <link href='https://www.beilstein-journals.org/bjnano/content/figures/2190-4286-6-99-2.png?background=FFFFFF&amp;max-width=1024&amp;scale=2.0' color='#2a78d6'>Figure 2: dose controls</link>. "
+                "The authors attribute particle growth and new-particle formation to intense beam exposure. These are "
+                "qualitative mechanism checks, not numerical classifier scores: the published panels are not raw five-frame "
+                "challenge series with stage logs. A second independent reference is the "
+                "<link href='https://www.nature.com/articles/s41467-024-55632-w' color='#2a78d6'>UiO-66(Hf) dose-series study</link>, "
+                "which reports dose-dependent structural changes and Bragg-spot fading. The full images are shown in the "
+                "Markdown version of this report.", body)]
 
     low = test[test.confidence_full == "low"]
     story += [P("6  Where we are not sure", h1),
@@ -759,9 +786,9 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
         "<b>Simulator-specific</b>: the early-frame blur, the exact thresholds, the clean onset of defects, and the fact "
         "that dose accumulates per session in TEM-view. Detector defects are added after simulation; charging, stray "
         "fields and contamination are not simulated. A score here is not proof that the method works on real data.",
-        "<b>Small data</b>: 30 labels, 1–4 negatives per rule; the leave-one-out gap (100 → "
-        f"{loo['score']['final']}) is the honest warning. More labelled series, or real series with known causes, "
-        "are the most valuable next step."])
+        "<b>Small data</b>: 30 labels, 1–4 negatives per rule. The original leave-one-out score was "
+        f"{loo_original['score']['final']}; the refined result is {loo['score']['final']} after development-informed "
+        "guard refinement. More labeled series, or raw real series with known causes, are the most valuable next step."])
     story += [P("8  Reproducibility", h1),
               P("<font face='DejaVuMono' size='8'>python scripts/fetch_challenge_data.py<br/>python scripts/run_pipeline.py"
                 "<br/>python scripts/validate.py<br/>python scripts/make_report.py<br/>python -m pytest</font>"),
@@ -769,8 +796,8 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
                 "CPU (NumPy/SciPy only). Code: <font face='DejaVuMono'>src/sample_instrument_beam/</font> "
                 "(<font face='DejaVuMono'>imaging.py</font>, <font face='DejaVuMono'>features.py</font>, "
                 "<font face='DejaVuMono'>classify.py</font>, <font face='DejaVuMono'>evaluate.py</font>). Challenge data and "
-                "run outputs are not stored in Git; the prediction file is "
-                "<font face='DejaVuMono'>outputs/predictions.csv</font> (format <font face='DejaVuMono'>case,origin</font>).")]
+                "run outputs are not stored in Git; the submission file is "
+                "<font face='DejaVuMono'>submission/predictions.csv</font> (format <font face='DejaVuMono'>case,origin</font>).")]
 
     # appendix A: test predictions
     rows = [["case", "specimen", "kV", "dose\n(e/Å²)", "origin", "conf.", "kind of change", "onset", "reason"]]

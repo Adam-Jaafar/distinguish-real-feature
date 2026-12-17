@@ -21,7 +21,13 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from sample_instrument_beam.classify import DEFAULT_THRESHOLDS, LEARNED, classify, fit_thresholds  # noqa: E402
+from sample_instrument_beam.classify import (  # noqa: E402
+    DEFAULT_THRESHOLDS,
+    LEARNED,
+    STEP_MIN_MARGIN,
+    classify,
+    fit_thresholds,
+)
 from sample_instrument_beam.dataset import load_dev_labels, load_manifest  # noqa: E402
 from sample_instrument_beam.evaluate import bootstrap_score, challenge_score, confusion, per_class  # noqa: E402
 from sample_instrument_beam.features import extract, load_case  # noqa: E402
@@ -38,6 +44,56 @@ def score_block(df: pd.DataFrame, col: str) -> dict:
         "bootstrap95_final": [round(lo, 1), round(hi, 1)],
         "confusion": confusion(truth, pred).tolist(),
         "per_class": per_class(truth, pred),
+    }
+
+
+def step_cutoff_cv(records: list[dict], dev_idx: list[int]) -> dict:
+    """Nested LOO diagnostic for the weak optics/structure-step confidence floor.
+
+    Each outer held-out case is excluded from both threshold fitting and cutoff selection. Within the other
+    29 cases, an inner LOO selects the cutoff by the official score. The rule set itself is fixed and remains
+    development-informed, so this is a diagnostic of threshold selection, not a fully independent benchmark.
+    """
+    candidates = (0.20, 0.30, 0.35, 0.40, 0.45, 0.50, 0.60)
+    rows = []
+    for held in dev_idx:
+        training = [j for j in dev_idx if j != held]
+        candidate_scores = []
+        for cutoff in candidates:
+            truth, pred, specimens = [], [], []
+            for inner_held in training:
+                inner_train = [j for j in training if j != inner_held]
+                t = fit_thresholds([records[j] for j in inner_train])
+                d = classify(records[inner_held], t, step_min_margin=cutoff)
+                truth.append(records[inner_held]["label"])
+                pred.append(d.origin)
+                specimens.append(records[inner_held]["specimen"])
+            candidate_scores.append(challenge_score(truth, pred, specimens)["final"])
+
+        best_score = max(candidate_scores)
+        tied = [i for i, score in enumerate(candidate_scores) if score == best_score]
+        # Keep tie-breaking stable and centered on the selected full-dev operating point.
+        selected = min(tied, key=lambda i: (abs(candidates[i] - STEP_MIN_MARGIN), candidates[i]))
+        cutoff = candidates[selected]
+        t = fit_thresholds([records[j] for j in training])
+        decision = classify(records[held], t, step_min_margin=cutoff)
+        rows.append({
+            "case": records[held]["case"],
+            "specimen": records[held]["specimen"],
+            "truth": records[held]["label"],
+            "prediction": decision.origin,
+            "step_margin_cutoff": cutoff,
+        })
+
+    truth = [r["truth"] for r in rows]
+    pred = [r["prediction"] for r in rows]
+    specimens = [r["specimen"] for r in rows]
+    return {
+        **score_block(pd.DataFrame({"split": ["dev"] * len(rows), "label": truth, "pred": pred,
+                                   "specimen": specimens}), "pred"),
+        "selected_cutoff_counts": pd.Series([r["step_margin_cutoff"] for r in rows]).value_counts().sort_index().to_dict(),
+        "mistakes": [r for r in rows if r["truth"] != r["prediction"]],
+        "predictions": rows,
     }
 
 
@@ -72,17 +128,28 @@ def main() -> None:
     test = df[df.split == "test"]
     out["test_changed_default_vs_fitted"] = test.loc[test.pred_default != test.pred_fitted, "case"].tolist()
 
-    # 2. leave-one-out: refit every learned threshold without the held-out case
-    loo, loo_thr = [], {}
+    # 2. Original leave-one-out (no new confidence guard), then refined threshold refits.
+    original_loo = []
+    loo = []
     for i in dev_idx:
         t = fit_thresholds([records[j] for j in dev_idx if j != i])
+        original_loo.append(classify(records[i], t, step_min_margin=0.0,
+                                     weak_step_drift_corroboration=False).origin)
         loo.append(classify(records[i], t).origin)
-        loo_thr[records[i]["case"]] = t
+    df["pred_loo_original"] = ""
+    df.loc[dev_idx, "pred_loo_original"] = original_loo
+    out["loo_original"] = score_block(df, "pred_loo_original")
     df["pred_loo"] = ""
     df.loc[dev_idx, "pred_loo"] = loo
     out["loo"] = score_block(df, "pred_loo")
     out["loo_mistakes"] = df.loc[(df.split == "dev") & (df.pred_loo != df.label),
                                  ["case", "specimen", "label", "pred_loo"]].to_dict("records")
+    out["step_guard_corrections"] = df.loc[
+        (df.split == "dev") & (df.pred_loo_original != df.label) & (df.pred_loo == df.label),
+        ["case", "specimen", "label", "pred_loo_original", "pred_loo"],
+    ].to_dict("records")
+    out["step_margin_cutoff"] = STEP_MIN_MARGIN
+    out["nested_step_cutoff_loo"] = step_cutoff_cv(records, dev_idx)
 
     # 3. ablations
     for name, kw in {"no_dose_prior": dict(use_dose_prior=False),
@@ -147,10 +214,13 @@ def main() -> None:
         b = out[name]
         return f"{name:18s} {b['score']}  correct {b['correct']}/30  CI95(final) {b['bootstrap95_final']}"
 
-    for name in ("default_in_sample", "fitted_in_sample", "loo", "no_dose_prior", "no_priors", "baseline"):
+    for name in ("default_in_sample", "fitted_in_sample", "loo_original", "loo", "no_dose_prior", "no_priors", "baseline"):
         if name in out:
             print(line(name))
     print("LOO mistakes:", out["loo_mistakes"])
+    nested = out["nested_step_cutoff_loo"]
+    print(f"nested step-cutoff LOO: {nested['score']} correct {nested['correct']}/30; "
+          f"mistakes={nested['mistakes']}; cutoff counts={nested['selected_cutoff_counts']}")
     print("test changed default->fitted:", out["test_changed_default_vs_fitted"])
     for n, v in frames_study.items():
         print(f"frames={n}: full {v['full']['score']} ({v['full']['correct']}/30), "

@@ -20,7 +20,7 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
-from sample_instrument_beam.classify import classify  # noqa: E402
+from sample_instrument_beam.classify import classify, fit_thresholds  # noqa: E402
 from sample_instrument_beam.dataset import load_dev_labels, load_manifest  # noqa: E402
 from sample_instrument_beam.evaluate import challenge_score, confusion, per_class  # noqa: E402
 from sample_instrument_beam.features import extract, load_case  # noqa: E402
@@ -57,9 +57,11 @@ def main() -> None:
     with open(args.out_dir / "details.pkl", "wb") as fh:
         pickle.dump(details, fh)
 
-    metrics = {"extract_seconds": round(elapsed, 1)}
+    # Fit only the learned evidence cutoffs on public dev labels. The 60 test labels are never read.
+    fitted_thresholds = fit_thresholds(df[df.split == "dev"].to_dict("records"))
+    metrics = {"extract_seconds": round(elapsed, 1), "fitted_thresholds": fitted_thresholds}
     for name, kw in VARIANTS.items():
-        dec = [classify(r, **kw) for r in df.to_dict("records")]
+        dec = [classify(r, fitted_thresholds, **kw) for r in df.to_dict("records")]
         df[f"pred_{name}"] = [d.origin for d in dec]
         df[f"reason_{name}"] = [d.reason for d in dec]
         df[f"margin_{name}"] = [round(d.margin, 3) for d in dec]
