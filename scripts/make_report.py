@@ -172,14 +172,14 @@ def fig_gallery(data_dir: Path, rows_by_case: dict, details: dict, out: Path) ->
     z = np.zeros_like(r)
     z[ok] = (r[ok] - np.median(r[ok])) / robust_sigma(r[ok])
     show_img(axes[1, 0], f[2], "case-073 (graphene, instrument): frame 2")
-    show_img(axes[1, 1], np.clip(f[3], 0, np.percentile(f[3], 99.0)), "frame 3: hot pixels + bright column appear")
+    show_img(axes[1, 1], np.clip(f[3], 0, np.percentile(f[3], 99.0)), "frame 3: saturated pixels + gain column")
     show_img(axes[1, 2], np.clip(z, -10, 10), "residual vs other frames (z), frame 3", clip=(0.5, 99.5), cmap="RdBu_r")
     ax = axes[1, 3]
     dd = details["case-073"]["defects"]
-    ax.bar(range(5), dd["hot_per_frame"], width=0.5, color=CLASS_COLOR["instrument"])
+    ax.bar(range(5), dd["saturated_per_frame"], width=0.5, color=CLASS_COLOR["instrument"])
     ax.set_xticks(range(5))
     ax.set_xlabel("frame")
-    ax.set_title("hot pixels fixed on the detector")
+    ax.set_title("full-scale pixels fixed on the detector")
 
     # C. unlogged drift
     s, f = frames("case-048")
@@ -244,7 +244,7 @@ def fig_flowchart(out: Path) -> Path:
         ax.text((x0 + x1) / 2 + dx, (y0 + y1) / 2 + dy, label, fontsize=7, color=INK2, va="center", ha="center")
 
     h, ys = 6.6, [40, 30, 20, 10]
-    steps = ["1  Detector\nhot pixels / gain column fixed on the\ndetector while the specimen moves?",
+    steps = ["1  Detector\nclipped pixels, hot pixels or gain column\nfixed on the detector?",
              "2  Stage\nunlogged position from 10 pairwise\nregistrations, self-consistent?",
              "3  Dose\nchange keeps accumulating with a damage\nsignature, where material & dose allow it?",
              "4  Optics / structure\none-step change of Thon rings, lattice\ncontrast or aligned-image similarity?"]
@@ -541,7 +541,6 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
     nod, nop = val["no_dose_prior"], val["no_priors"]
     counts = test.pred_full.value_counts().to_dict()
     conf = test.confidence_full.value_counts().to_dict()
-    agree_bl = val["baseline"]["test_agreement_with_ours"]
     fr = val["frames"]
 
     story = []
@@ -574,24 +573,19 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
     story += [table(head, [7.3 * cm, 2.6 * cm, 2.2 * cm, 4.2 * cm], font=8.2), Spacer(1, 4)]
     story += bullets([
         f"<b>Test predictions</b> (the deliverable, Appendix A): {counts.get('sample', 0)} sample, "
-        f"{counts.get('instrument', 0)} instrument, {counts.get('beam', 0)} beam — consistent with the documented "
-        f"class balance (never used for tuning). Confidence: {conf.get('high', 0)} high, {conf.get('medium', 0)} "
-        f"medium, {conf.get('low', 0)} low.",
-        "<b>Two independent lines of evidence agree on every test case</b>: the physics priors (README material facts, "
-        "graphene knock-on threshold, apoferritin critical exposure) and image evidence alone give identical test "
-        "predictions.",
-        f"The public baseline agrees with our test predictions on {agree_bl * 100:.0f} % of cases; most disagreements are "
-        "series we call <i>sample</i> that the baseline calls <i>instrument</i> — the failure the challenge README "
-        "points to.",
+        f"{counts.get('instrument', 0)} instrument, {counts.get('beam', 0)} beam. These are prediction counts, not "
+        f"test-set accuracy. Confidence: {conf.get('high', 0)} high, {conf.get('medium', 0)} medium, "
+        f"{conf.get('low', 0)} low.",
         f"<b>Frames needed</b>: with 4 of 5 frames the dev score is {fr['4']['full']['score']['final']}, with 3 it is "
         f"{fr['3']['full']['score']['final']}; most instrument steps in this data happen at frames 3–4 and cannot be "
         "seen before they occur.",
-        "In-sample dev accuracy is optimistic (thresholds were placed while looking at dev); the leave-one-out estimate "
-        "is pessimistic (refitting on 29 cases places thresholds right next to the few remaining negatives). The test "
-        "score should fall between them."])
+        "The 100.0 in-sample result is optimistic. Leave-one-out refitting is a more conservative diagnostic, but the "
+        "features and rule structure were also developed on the same 30 labels, so neither score is an independent "
+        "estimate of the hidden test result."])
 
     story += [P("2  Data and scoring", h1),
-              P("90 simulated series (TEM-view), 30 labelled <i>dev</i> and 60 unlabelled <i>test</i>, classes balanced. "
+              P("90 simulated series (TEM-view), 30 labelled <i>dev</i> and 60 unlabelled <i>test</i>. The 30 dev "
+                "labels have ten examples of each origin; the test class distribution is unknown. "
                 "Each series has five 112 × 112 count images taken 2 s apart and the logged stage position of each "
                 "frame (readout error ≈ 0.02 nm). <font face='DejaVuMono'>cases.csv</font> gives specimen, kV, pixel size, "
                 "dose rate and counts. Specimens: Au, Si and SrTiO₃ are never <i>beam</i>; UiO-66 (MOF) is always "
@@ -606,9 +600,10 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
                      ["apoferritin", "7", "14", "300", "1.79", "0.27–4.0", "all three"]],
                     [2.8 * cm, 1.0 * cm, 1.0 * cm, 1.6 * cm, 1.6 * cm, 3.0 * cm, 4.0 * cm], font=7.8),
               Spacer(1, 4),
-              P("<b>Evaluation protocol.</b> Only the 30 dev labels were used. No test truth was searched for or "
-                "inferred; test cases enter only as unlabelled images (to look at failure modes and to estimate noise) "
-                "and in the final prediction file. Scores are computed with a re-implementation of the official "
+              P("<b>Evaluation protocol.</b> Only the 30 dev labels were used for score calculation. No test truth was "
+                "searched for or inferred. Test images are unlabelled inputs to the final pipeline; their image-only "
+                "diagnostics are not accuracy evidence. A label-free envelope-noise estimate uses the available series, "
+                "so this is not a fully blind test of a frozen pipeline. Scores are computed with a re-implementation of the official "
                 "<font face='DejaVuMono'>score_origin.py</font> (unit-tested). <b>Baseline</b>: the public "
                 "<font face='DejaVuMono'>baseline.py</font> scores 50.2 on the hidden test set; on dev it gets "
                 f"{bl['correct']}/30 (final {bl['score']['final']}), calling 9 of 10 sample cases <i>instrument</i> or "
@@ -632,6 +627,9 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
         "<b>Single-pixel-sharp atom columns</b> in SrTiO₃ look like hot pixels to a local-median test (the baseline's "
         "hot-pixel rule fires on sample cases). A defect is fixed on the detector: comparing each frame with the median "
         "of the other frames moved into its coordinates cancels the specimen and keeps the defect.",
+        "<b>Clipped detector pixels need their own signal.</b> The colleagues' notes identify saturation in case-073. "
+        "Its 12 full-scale coordinates repeat in frames 3 and 4; the pipeline now records and repairs these before "
+        "Fourier analysis, separately from the bright-atom test.",
         "<b>A nuisance in every class.</b> In all 21 apoferritin series and several Au/Si series, frames 0–1 are "
         "directionally blurred (anisotropic power spectrum, lower high frequencies) and the blur stops abruptly "
         "(Figure 2). It occurs in sample cases too, so it is not a label; a naive step detector calls it an "
@@ -650,10 +648,12 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
                 "their common field of view (which removes field-of-view effects such as a nanoparticle approaching "
                 "the window edge).", body)]
     story += bullets([
-        "<b>Detector</b>: residual of each frame against the median of the other frames moved by the stage log; robust "
-        "z-scores of single pixels (must beat all eight neighbours) and of column means. A defect needs ≥ 3 hot pixels "
-        "persisting in ≥ 2 frames and forming ≥ 50 % of an affected frame's hot pixels, or a column with z ≥ 12 in two "
-        "frames (≥ 20 if it only appears in the last frame).",
+        "<b>Detector</b>: exact full-scale values in the raw 16-bit frames are counted separately; at least 3 saturated "
+        "coordinates must repeat across frames and make up ≥ 50 % of the largest per-frame saturation count. They are "
+        "repaired before transforms. Other defects use the residual of each frame against the median of the other frames "
+        "moved by the stage log; robust z-scores of single pixels (must beat all eight neighbours) and column means. "
+        "A hot-pixel defect needs ≥ 3 repeated pixels that make up ≥ 50 % of an affected frame's hot pixels, or a column "
+        "with z ≥ 12 in two frames (≥ 20 if it only appears in the last frame).",
         "<b>Stage</b>: unlogged position per frame by least squares over ten Bragg-suppressed, partially whitened phase "
         "correlations; drift if a jump ≥ 0.14 nm (≈ 5σ of the difference of two 0.02 nm readouts) or a velocity "
         "≥ 0.08 nm/frame, and only if the pairwise measurements agree within 0.05 nm.",
@@ -683,13 +683,14 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
              "crystal_loss": "dev gap", "bio_fade": "dev gap"}
     for k in LEARNED:
         trows.append([k, f"{DEFAULT_THRESHOLDS[k]:g}", kinds.get(k, ""), f"{val['thresholds'][k]['fitted_all_dev']:.3g}"])
+    fixed_kinds = {"saturated_persistent": "detector encoding", "saturated_fixed_ratio": "fixed-position ratio"}
     for k, v in FIXED.items():
-        trows.append([k, f"{v:g}", "physics / statistics", "—"])
+        trows.append([k, f"{v:g}", fixed_kinds.get(k, "physics / statistics"), "—"])
     trows.append(["graphene knock-on", "86 kV", "physics", "—"])
     trows.append(["apoferritin critical exposure", "14 e/Å²", "physics (literature)", "—"])
     story += [KeepTogether([
         P("Thresholds", h2),
-        P("Fixed thresholds come from physics or counting statistics. Learned ones sit in the dev gap between "
+        P("Fixed thresholds come from physics, detector encoding, or counting statistics. Learned ones sit in the dev gap between "
           "classes, mostly further from the negatives than a max-margin fit would put them; the last column shows the "
           "max-margin value refitted on all 30 dev cases (used for the leave-one-out estimate).", body),
         table(trows, [4.6 * cm, 2.2 * cm, 4.6 * cm, 3.4 * cm], font=7.4)])]
@@ -711,14 +712,12 @@ def build_pdf(paths: dict, df: pd.DataFrame, val: dict, metrics: dict, out_pdf: 
                 f"(geometric middle of the gap between the classes) and the held-out case classified. "
                 f"{loo['correct']}/30 correct (final {loo['score']['final']}). All mistakes are held-out <i>sample</i> "
                 f"cases called <i>instrument</i>: {lm}. Each was the closest-to-threshold negative of its rule; "
-                "without it, a max-margin fit on 1–4 remaining negatives places the threshold too low. The lesson for "
-                "generalisation is that the sample class has a tail, which is why the deployed thresholds keep a wider "
-                "margin from the negatives, and why decisions near a threshold are flagged as low confidence."),
+                "small per-specimen subsets make fitted cutoffs unstable. Since the feature and rule choices were also "
+                "made after inspecting all dev labels, this leave-one-out result is a diagnostic, not an unbiased "
+                "generalisation estimate. Near-threshold decisions are flagged as low confidence."),
               P(f"<b>Ablations.</b> Without the dose prior, {nod['correct']}/30; without any prior (no README material "
-                f"facts, no knock-on threshold, no critical dose), {nop['correct']}/30, with test predictions identical "
-                "to the full method. The image-only beam test (progressive change plus a damage signature) and the "
-                "physics priors are independent, so their agreement on all 60 test cases is the strongest evidence for "
-                "the beam calls."),
+                f"facts, no knock-on threshold, no critical dose), {nop['correct']}/30. These are development-set "
+                "ablations; agreement between methods on unlabeled test images cannot establish their accuracy."),
               P(f"<b>Bootstrap.</b> Resampling the 30 dev cases gives a 95 % interval of {ins['bootstrap95_final'][0]}–"
                 f"{ins['bootstrap95_final'][1]} for the in-sample final score and {loo['bootstrap95_final'][0]}–"
                 f"{loo['bootstrap95_final'][1]} for the leave-one-out score: with 30 cases, one case moves the score by "

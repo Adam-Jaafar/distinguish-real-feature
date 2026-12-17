@@ -2,8 +2,8 @@
 
     python scripts/run_pipeline.py --data-dir data/raw --out-dir outputs
 
-Outputs (ignored by Git): ``features.csv``, ``details.pkl``, ``decisions.csv`` (all cases, with reasons and
-confidence), ``predictions.csv`` (test cases, challenge format) and ``dev_metrics.json``.
+Outputs: local diagnostics under ``outputs/`` (ignored by Git) and the official-format test submission at
+``submission/predictions.csv`` (tracked so the deliverable is reviewable and ready to upload).
 """
 
 from __future__ import annotations
@@ -79,7 +79,9 @@ def main() -> None:
 
     df.to_csv(args.out_dir / "decisions.csv", index=False)
     test = df[df.split == "test"]
-    write_predictions(list(test.case), dict(zip(test.case, test.pred_full)), args.out_dir / "predictions.csv")
+    predictions = dict(zip(test.case, test.pred_full))
+    write_predictions(list(test.case), predictions, args.out_dir / "predictions.csv")
+    write_predictions(list(test.case), predictions, PROJECT_ROOT / "submission" / "predictions.csv")
     with open(args.out_dir / "dev_metrics.json", "w") as fh:
         json.dump(metrics, fh, indent=2)
 

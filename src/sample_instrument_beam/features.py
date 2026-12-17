@@ -2,8 +2,8 @@
 
 The questions a microscopist asks, in order:
 
-1. *Detector*: is there a hot pixel or a column of different gain that stays at a fixed detector position while the
-   specimen moves with the stage?  (``detector_defects``)
+1. *Detector*: are full-scale clipped pixels, hot pixels, or a gain column fixed on the detector while the specimen
+   moves with the stage?  (``detector_defects``)
 2. *Stage*: after undoing the logged stage moves, is there any motion left?  (``registration``)
 3. *Specimen vs optics*: once two frames are aligned on their common field of view, are they the same image?
    If not, did the lattice contrast (Bragg power), the Thon rings (defocus/astigmatism) or the real-space structure
@@ -44,6 +44,7 @@ HOT_Z = 10.0  # residual z-score of a single hot pixel
 COLUMN_Z = 12.0  # residual z-score of a column-mean outlier
 N_SECTORS = 4  # angular sectors for astigmatism (Friedel symmetry folds 180 degrees)
 DRIFT_MISFIT_NM = 0.05  # pairwise registrations must agree this well before an unlogged move is believed
+SATURATION_LEVEL = float(np.iinfo(np.uint16).max)  # challenge frames are stored as 16-bit detector counts
 
 
 def pairs(K: int) -> list[tuple[int, int]]:
@@ -116,14 +117,35 @@ def _predict_from_others(f: np.ndarray, stage_px: np.ndarray, k: int) -> np.ndar
     return pred
 
 
-def detector_defects(f: np.ndarray, stage_px: np.ndarray) -> dict:
-    """Find hot pixels and gain columns that stay put in the detector frame.
+def detector_defects(
+    f: np.ndarray, stage_px: np.ndarray, saturated_mask: np.ndarray | None = None
+) -> dict:
+    """Find clipping, hot pixels, and gain columns that stay put in the detector frame.
 
-    Each frame is compared with the median of the other frames registered to it via the stage log. Specimen
-    structure cancels; anything fixed on the detector does not, because in the other frames it sits at a
-    different place relative to the specimen.
+    Exact full-scale values can be passed through ``saturated_mask`` before per-frame normalization. Repeated pixel
+    coordinates are tracked separately. Each normalized frame is also compared with the median of the other frames
+    registered to it via the stage log. Specimen structure cancels; anything fixed on the detector does not, because
+    in the other frames it sits at a different place relative to the specimen.
     """
     K, n, _ = f.shape
+    if saturated_mask is None:
+        saturated_mask = f >= SATURATION_LEVEL
+    saturated_mask = np.asarray(saturated_mask, dtype=bool)
+    if saturated_mask.shape != f.shape:
+        raise ValueError(f"Expected saturation mask with shape {f.shape}, got {saturated_mask.shape}")
+
+    # A full-scale pixel is a different signal from a merely bright atom column. Require several exact
+    # full-scale coordinates to repeat in multiple frames before treating clipping as a detector defect.
+    saturated_per_frame = saturated_mask.sum((1, 2))
+    saturated_persistent = int((saturated_mask.sum(0) >= 2).sum())
+    saturated_fixed_ratio = float(saturated_persistent / max(int(saturated_per_frame.max()), 1))
+    saturated_frames = int(np.count_nonzero(saturated_per_frame))
+    if saturated_persistent >= 3 and saturated_fixed_ratio >= 0.5:
+        affected = saturated_per_frame >= 3
+        saturated_onset = int(np.argmax(affected)) if affected.any() else -1
+    else:
+        saturated_onset = -1
+
     hot_z = np.zeros((K, n, n))
     col_z = np.zeros((K, n))
     for k in range(K):
@@ -165,6 +187,12 @@ def detector_defects(f: np.ndarray, stage_px: np.ndarray) -> dict:
     else:
         onset = -1
     return {
+        "saturated_mask": saturated_mask,
+        "saturated_per_frame": saturated_per_frame,
+        "saturated_persistent": saturated_persistent,
+        "saturated_fixed_ratio": saturated_fixed_ratio,
+        "saturated_frames": saturated_frames,
+        "saturated_onset": saturated_onset,
         "hot_per_frame": hot_per_frame,
         "hot_persistent": hot_persistent,
         "hot_consistency": hot_consistency,
@@ -182,7 +210,8 @@ def repair(f: np.ndarray, defects: dict) -> np.ndarray:
     """Replace flagged pixels and columns so that later steps see only specimen and optics."""
     out = f.copy()
     for k in range(len(f)):
-        a = local_median_repair(out[k], defects["hot_mask"][k])
+        bad_pixels = defects["hot_mask"][k] | defects["saturated_mask"][k]
+        a = local_median_repair(out[k], bad_pixels)
         bad_cols = np.flatnonzero(defects["col_mask"][k])
         for x in bad_cols:
             neighbours = [c for c in (x - 2, x - 1, x + 1, x + 2) if 0 <= c < a.shape[1] and c not in bad_cols]
@@ -486,7 +515,9 @@ def extract(series: Series, n_frames: int | None = None) -> dict:
     if n_frames is not None:
         series = Series(**{**series.__dict__, "raw": series.raw[:n_frames], "stage_px": series.stage_px[:n_frames]})
     f0 = normalized(series.raw)
-    defects = detector_defects(f0, series.stage_px)
+    defects = detector_defects(
+        f0, series.stage_px, saturated_mask=series.raw >= SATURATION_LEVEL
+    )
     f = repair(f0, defects)
     reg = registration(f, series.stage_px, series.nm_per_px)
     blur = frame_blur(f)
@@ -518,6 +549,10 @@ def extract(series: Series, n_frames: int | None = None) -> dict:
         "total_dose": float(series.frame_dose[-1]),
         "counts": series.counts,
         # detector
+        "saturated_persistent": defects["saturated_persistent"],
+        "saturated_fixed_ratio": defects["saturated_fixed_ratio"],
+        "saturated_frames": defects["saturated_frames"],
+        "saturated_onset": defects["saturated_onset"],
         "hot_persistent": defects["hot_persistent"],
         "hot_consistency": defects["hot_consistency"],
         "hot_max": int(defects["hot_per_frame"].max()),

@@ -27,6 +27,8 @@ NEVER_BEAM = {"au", "si", "sto"}  # README: Au, Si and SrTiO3 never show beam da
 ALWAYS_BEAM = {"mof"}  # README: UiO-66 only occurs as beam
 
 FIXED = {
+    "saturated_persistent": 3.0,  # exact full-scale pixels at the same detector coordinates in multiple frames
+    "saturated_fixed_ratio": 0.5,  # repeated pixels must account for at least half of the saturated pixels
     "hot_persistent": 3.0,  # hot pixels at one detector position in >= 2 frames ...
     "hot_consistency": 0.5,  # ... making up at least half of the hot pixels of a typical affected frame
     "column_persistent_z": 12.0,  # column-mean residual z in two frames
@@ -130,6 +132,19 @@ def _m(value: float, threshold: float) -> float:
 def detector_or_drift(x: dict, t: dict, misses: list | None = None) -> Decision | None:
     """Rules 1-2, which need no knowledge of the specimen."""
     # 1. detector: defects fixed in the detector frame
+    m_saturated = min(
+        _m(x.get("saturated_persistent", 0), t["saturated_persistent"]),
+        _m(x.get("saturated_fixed_ratio", 0), t["saturated_fixed_ratio"]),
+    )
+    if m_saturated >= 0:
+        return Decision(
+            "instrument",
+            "repeated full-scale pixel clipping fixed on the detector",
+            m_saturated,
+            onset=int(x.get("saturated_onset", -1)),
+            kind="saturated detector pixels",
+        )
+
     m_hot = min(_m(x["hot_persistent"] + 1e-3, t["hot_persistent"]), _m(x["hot_consistency"] + 1e-3,
                                                                           t["hot_consistency"]))
     m_det = max(m_hot, _m(x["col_persistent"], t["column_persistent_z"]), _m(x["col_z_last"], t["column_last_z"]))
